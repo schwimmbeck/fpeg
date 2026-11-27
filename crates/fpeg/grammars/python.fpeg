@@ -43,7 +43,7 @@ simple_statements: items=(simple ++ ";") ";"? ((_NEWLINE | !.) ^ newline)
        | expression_statement
 
 ?assignment: target=single_target ":" annotation=expression ("=" value=annotated_value)? -> annotated_assign
-           | (targets=star_targets "=" !"=")+ value=annotated_value -> assign
+           | (targets=star_targets _ASSIGN)+ value=annotated_value -> assign
            | target=single_target op=AUGMENTED value=annotated_value -> augmented_assign
 ?annotated_value: yield_expression | star_expressions
 type_alias: "type" name=NAME params=type_params? "=" value=expression
@@ -181,7 +181,7 @@ _keyword_arguments: items=(keyword_or_starred ++ ",") ("," items=(keyword_or_dou
                    | "*" value=expression -> starred
 ?keyword_or_double_starred: keyword
                           | "**" value=expression -> double_starred
-keyword: name=NAME "=" !"=" value=expression
+keyword: name=NAME _ASSIGN value=expression
 
 ?star_expressions: items=star_expression "," (items=(star_expression ++ ",") ","?)? -> tuple_expression
                  | star_expression
@@ -265,7 +265,7 @@ comprehension: clauses=for_if+
 for_if: async="async"? "for" targets=star_targets "in" iter=or conditions=("if" or)*
 
 slices: items=(slice ++ ",") ","?
-?slice: lower=expression? ":" !"=" upper=expression? (":" step=expression?)? -> slice
+?slice: lower=expression? _SLICE_COLON upper=expression? (":" step=expression?)? -> slice
       | "*" value=expression -> starred
       | named_expression
 
@@ -345,6 +345,10 @@ FLOAT_NUMBER: (DIGITS? "." DIGITS | DIGITS ".") EXPONENT? | DIGITS EXPONENT
 INT_NUMBER: [1-9] ("_"? [0-9])* | "0" ("_"? "0")*
 DIGITS: [0-9] ("_"? [0-9])*
 EXPONENT: [eE] [+\-]? DIGITS
+// An equals sign or colon that starts no "==" or ":=", checked on the next character alone, so
+// that a text like "x = = 1" fails at its second "=" as in CPython.
+_ASSIGN "\"=\"": "=" !"="
+_SLICE_COLON "\":\"": ":" !"="
 AUGMENTED "augmented assignment": "**=" | "//=" | ">>=" | "<<=" | "+=" | "-=" | "*=" | "/=" | "%=" | "@=" | "&=" | "|=" | "^="
 COMMENT: "#" [^\r\n]*
 _LINE_BREAK "line break": "\r\n" | "\n" | "\r"

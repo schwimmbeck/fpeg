@@ -265,6 +265,15 @@ def test_the_ast_keeps_no_marks_of_the_transformer() -> None:
     assert left == set()
 
 
+def test_an_equals_sign_or_colon_before_another_fails_where_cpython_fails() -> None:
+    for source in ("x = = 1\n", "f(a = = 1)\n", "x[a: = 1]\n"):
+        with pytest.raises(SyntaxError) as theirs:
+            ast.parse(source)
+        with pytest.raises(fpeg.ParseError) as mine:
+            python.parse(source)
+        assert (mine.value.line, mine.value.column) == (theirs.value.lineno, theirs.value.offset)
+
+
 def test_an_expression_that_is_no_target_is_a_syntax_error() -> None:
     sources = [
         "1 = a",
@@ -359,7 +368,8 @@ def test_a_broken_file_keeps_the_statements_around_its_mistakes() -> None:
     error = raised.value
     assert [(e.label, e.line, e.column) for e in error.errors] == [
         ("colon", 1, 9),
-        ("newline", 4, 3),
+        # The second "=", where CPython puts the error.
+        ("newline", 4, 5),
     ]
     assert isinstance(error.tree, fpeg.Tree)
     kinds = [child.data for child in error.tree.children if isinstance(child, fpeg.Tree)]
