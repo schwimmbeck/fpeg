@@ -6,6 +6,7 @@ What each release changes for the people who use fpeg. Until version 1.0, a mino
 
 - **`fpeg.python` runs on Python 3.11 and newer**, where it needed 3.15: it builds the `ast` of the running Python and raises `SyntaxError` for syntax newer than it, as that Python's own parser does.
 - **`fpeg.python` refuses an expression that is no target** of an assignment, a deletion, a `for`, a `with` or a comprehension with `SyntaxError`, as CPython does, where it built an `ast` that `compile` rejects.
+- **`a[*b]` has a tuple of one starred item as its slice** in the `ast` of `fpeg.python`, as in CPython, where it was the starred item alone.
 
 ## 0.1.0 (2026-11-16)
 

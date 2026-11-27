@@ -800,7 +800,12 @@ class ToAstBase(fpeg.Transformer):
         return ast.Subscript(value, slices, _LOAD)
 
     def slices(self, items: Any, *, node: Any) -> Any:
-        if len(items) == 1 and not node.text.rstrip().endswith(","):
+        # A starred item alone is a tuple of one, as in CPython.
+        if (
+            len(items) == 1
+            and not isinstance(items[0], ast.Starred)
+            and not node.text.rstrip().endswith(",")
+        ):
             return items[0]
         return ast.Tuple(items, _LOAD)
 

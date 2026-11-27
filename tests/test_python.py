@@ -35,6 +35,7 @@ lambda *, a, b=1: (a, b)
 (y := f(x)), [z := 1]
 f(a, *b, c=d, **e)(g)(h for h in i)
 a.b.c[d][e:f][::g][h, i:j][k,][l:m:n]
+a[*b], a[*b, c]
 [a, *b], (c, *d), {e, *f}, {g: h, **i, j: k}, (), [], {}
 [x for x in y if x if z for w in x]
 {x for x in y}, {k: v for k, v in y}
