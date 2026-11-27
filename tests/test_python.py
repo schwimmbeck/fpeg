@@ -20,10 +20,6 @@ import fpeg
 import pytest
 from fpeg import python
 
-pytestmark = pytest.mark.skipif(
-    sys.version_info < (3, 15), reason="the Python grammar follows Python 3.15"
-)
-
 ATTRIBUTES = ("lineno", "col_offset", "end_lineno", "end_col_offset")
 
 EXPRESSIONS = """\
@@ -42,7 +38,6 @@ a.b.c[d][e:f][::g][h, i:j][k,][l:m:n]
 [a, *b], (c, *d), {e, *f}, {g: h, **i, j: k}, (), [], {}
 [x for x in y if x if z for w in x]
 {x for x in y}, {k: v for k, v in y}
-[*x for x in y], {**x for x in y}
 (x async for x in y)
 await a
 f((yield)), f((yield a, b)), f((yield from a))
@@ -61,8 +56,6 @@ import a.b as c, d
 from . import e
 from ..f import (g as h, i,)
 from j import *
-lazy import k
-lazy from l import m
 x = y = 1
 x: int = 1
 (x): int
@@ -138,8 +131,6 @@ except E as e:
     pass
 except (F, G):
     pass
-except H, I:
-    pass
 except:
     pass
 else:
@@ -157,6 +148,23 @@ try:
 finally:
     pass
 """
+
+# Syntax that a Python older than its version refuses, the transformer there too: one rule each.
+NEWER = [
+    ((3, 12), "type A[T: int, *Ts, **P] = list[T]\n"),
+    ((3, 12), "def f[T](x: T) -> T: pass\n"),
+    ((3, 12), 'f"{"same quote"}"\n'),
+    ((3, 12), 'f"{"\\n".join(a)}"\n'),
+    ((3, 12), 'f"""{a  # a comment\n}"""\n'),
+    ((3, 12), 'f"{a!r }"\n'),
+    ((3, 12), 'f"{a:{b:{c}}}"\n'),
+    ((3, 13), "type B[T = int] = list[T]\n"),
+    ((3, 14), 't"{a}"\n'),
+    ((3, 14), "try:\n    pass\nexcept H, I:\n    pass\n"),
+    ((3, 15), "lazy import k\nlazy from l import m\n"),
+    ((3, 15), "[*x for x in y], {**x for x in y}, (*x for x in y)\n"),
+    ((3, 15), "match a:\n    case +1:\n        pass\n"),
+]
 
 SAMPLES = Path(__file__).parent.parent / "crates" / "fpeg" / "grammars" / "samples" / "python"
 LIBRARY = Path(sysconfig.get_path("stdlib"))
@@ -213,6 +221,19 @@ def test_statements_give_the_tree_of_cpython() -> None:
     compare(STATEMENTS)
 
 
+@pytest.mark.parametrize(("version", "source"), NEWER)
+def test_syntax_newer_than_the_running_python_is_a_syntax_error(
+    version: tuple[int, int], source: str
+) -> None:
+    if sys.version_info >= version:
+        compare(source)
+        return
+    with pytest.raises(SyntaxError):
+        ast.parse(source)
+    with pytest.raises(SyntaxError):
+        python.parse(source)
+
+
 def test_a_method_of_a_subclass_may_give_several_statements_for_one() -> None:
     class Twice(python.ToAst):
         def pass_(self) -> list[ast.stmt]:
@@ -237,27 +258,19 @@ def test_a_method_of_a_subclass_may_give_several_statements_for_one() -> None:
 
 
 def test_the_ast_keeps_no_marks_of_the_transformer() -> None:
-    module = python.parse('def f(a, b=1, *c, d=2, **e): pass\nf"{x=} {y:{z}}"\nt"{x}"\n')
+    source = 'def f(a, b=1, *c, d=2, **e): pass\nf"{x=} {y:{z}}"\n'
+    module = python.parse(source + ('t"{x}"\n' if sys.version_info >= (3, 14) else ""))
     left = {name for node in ast.walk(module) for name in vars(node) if name.startswith("fpeg_")}
     assert left == set()
-
-
-def test_the_transformer_refuses_a_python_older_than_its_ast(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(python, "_AST_PYTHON", (99, 0))
-    with pytest.raises(RuntimeError, match="needs it"):
-        python.ToAst()
-    # parse refuses before it parses, also a text it would refuse.
-    with pytest.raises(RuntimeError, match="needs it"):
-        python.parse("(")
 
 
 def test_the_default_depth_takes_the_deepest_nesting_cpython_takes() -> None:
     fstring = "1"
     for _ in range(149):
         fstring = 'f"{' + fstring + '}"'
-    for source in ("x = " + "(" * 200 + "1" + ")" * 200, "y = " + "f(" * 200 + ")" * 200, fstring):
+    sources = ["x = " + "(" * 200 + "1" + ")" * 200, "y = " + "f(" * 200 + ")" * 200]
+    # Before Python 3.12 an f-string holds no other f-string in its own quotes.
+    for source in sources + ([fstring] if sys.version_info >= (3, 12) else []):
         assert ast.dump(python.parse(source + "\n")) == ast.dump(ast.parse(source + "\n"))
 
 
@@ -289,7 +302,17 @@ def test_a_file_gives_the_tree_of_cpython(path: Path, line_break: str) -> None:
     if not path.is_file():
         pytest.skip(f"this Python has no {path}")
     # Reading a file as text turns its line breaks into line feeds.
-    compare(path.read_text(encoding="utf-8").replace("\n", line_break))
+    source = path.read_text(encoding="utf-8").replace("\n", line_break)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            ast.parse(source)
+    except SyntaxError:
+        # A sample in syntax newer than the running Python: refused there too.
+        with pytest.raises(SyntaxError):
+            python.parse(source)
+        return
+    compare(source)
 
 
 # Files of the library that the test of broken files takes, the first by name.

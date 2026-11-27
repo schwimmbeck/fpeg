@@ -99,7 +99,7 @@ except fpeg.GrammarError as error:
 
 ## Extending Python
 
-The Python grammar comes with fpeg, and so does its transformer to Python's own `ast`, as `fpeg.python`, which builds the `ast` of Python 3.15 and needs that version. A language that adds to Python extends both. Here a statement `swap a, b` exchanges two names:
+The Python grammar comes with fpeg, and so does its transformer to Python's own `ast`, as `fpeg.python`, which builds the `ast` of the running Python, 3.11 or newer. A language that adds to Python extends both. Here a statement `swap a, b` exchanges two names:
 
 ```python
 import ast

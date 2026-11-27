@@ -38,7 +38,7 @@ What fpeg does not do, or does at a cost, and why. Where another page says more 
 - A subclass of `Tree` gets `Tree` back from `copy()` and pickling, and a subclass of `Token` gets `Token` back from `update()`, since they cannot know the constructor of a subclass. Copying and pickling a subclass of `Token` call it with the arguments of `Token(...)`, which a subclass that changes them must still take.
 - A transparent rule whose alternative always leaves two items or more keeps its node, yet the fields that rules without nodes of their own pass on to it count for its parent too, where `field()` gives `None` for them and `transformer_template()` offers them.
 - A text too large for memory raises `MemoryError`. When the process runs out of memory as a whole, there is no such promise: memory that fpeg's native code cannot get ends the process, and a small string the Python package makes, such as an attribute of an error, can raise `PanicException`.
-- [`fpeg.python`](python-api.md) builds the `ast` of Python 3.15 and needs that version.
+- [`fpeg.python`](python-api.md) builds the `ast` of the running Python, 3.11 or newer. On Python 3.11 the texts of a format spec in an f-string that is implicitly concatenated over several lines can have other positions than CPython gives them.
 - The wheel for Windows on ARM is built without the profile-guided optimization that the other wheels have, since the build tools cannot read the profiles that its trial run writes.
 
 ## Command line

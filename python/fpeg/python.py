@@ -6,7 +6,8 @@
 `parse(source)` gives what `ast.parse(source)` gives, which the tests check over CPython's
 library. `ToAst` is the transformer behind it, to extend together with the grammar: a grammar
 that starts with `%extends "python"` and a subclass of `ToAst` with methods for its new rules.
-Both build the `ast` of Python 3.15 and need it.
+Both build the `ast` of the running Python, 3.11 or newer, and raise `SyntaxError` for syntax
+newer than it, as its own parser does.
 """
 
 import ast as python_ast
@@ -25,8 +26,46 @@ __all__ = ["GRAMMAR", "ToAst", "ToAstBase", "parse"]
 #: The Python grammar that comes with fpeg, Python 3.15.
 GRAMMAR = fpeg.Grammar('%extends "python"')
 
-# The Python whose ast holds every node the transformer makes. An older one lacks some.
-_AST_PYTHON = (3, 15)
+# The ast is that of the running Python: syntax newer than it is a SyntaxError, as its own
+# parser has it.
+_RUNNING = sys.version_info[:2]
+
+
+def _needs(version: tuple[int, int], what: str) -> None:
+    if version > _RUNNING:
+        raise SyntaxError(f"{what} need Python {version[0]}.{version[1]} or newer")
+
+
+def _lazy(lazy: Any) -> dict[str, int]:
+    """Return the keyword of an import's field is_lazy, which Python 3.15 added."""
+    if lazy is not None:
+        _needs((3, 15), "lazy imports")
+    return {"is_lazy": int(lazy is not None)} if _RUNNING >= (3, 15) else {}
+
+
+def _default(default: Any) -> list[Any]:
+    if default is not None:
+        _needs((3, 13), "defaults of type parameters")
+    return [default] if _RUNNING >= (3, 13) else []
+
+
+def _check_except_types(node: Any) -> None:
+    """Refuse the types of an except clause without parentheses before Python 3.14."""
+    types = node.field("types")
+    if isinstance(types, fpeg.Tree) and types.data == "tuple_expression":
+        _needs((3, 14), "exception types without parentheses")
+
+
+def _check_unpacked(unpacked: bool) -> None:
+    """Refuse an unpacked element of a comprehension before Python 3.15."""
+    if unpacked:
+        _needs((3, 15), "unpacking in comprehensions")
+
+
+def _type_params(params: Any) -> list[Any]:
+    """Return the positional type_params of a definition, which Python 3.12 added."""
+    return [params or []] if _RUNNING >= (3, 12) else []
+
 
 # CPython's parser shares one instance of each context among its nodes, and so does this one.
 _LOAD = ast.Load()
@@ -333,6 +372,45 @@ def _field_source(node: Any, ends: tuple[str, ...]) -> str:
     return _line_feeds(text[:end])
 
 
+def _old_fstring_positions(joined: Any, parts: list[Any]) -> None:
+    """Give the values of an f-string the positions Python 3.11 gives them.
+
+    Before Python 3.12 a text or field of an f-string spans the whole string expression, and a
+    format spec the f-string it is in.
+    """
+    whole = _spanning(ast.Constant(None), parts[0], parts[-1])
+    for part in parts:
+        for value in part.values if isinstance(part, ast.JoinedStr) else [part]:
+            if isinstance(value, ast.FormattedValue) and value.format_spec is not None:
+                ast.copy_location(value.format_spec, part)
+                for inner in value.format_spec.values:
+                    ast.copy_location(inner, whole)
+    for value in joined.values:
+        ast.copy_location(value, whole)
+
+
+def _check_old_fstring(quote: str, pieces: list[Any], depth: int = 0) -> None:
+    """Raise `SyntaxError` for a field Python 3.11 rejects in an f-string.
+
+    Before Python 3.12 the string ends at its own quote, and the expression of a field holds
+    no backslash or comment and nests format specs two deep at most.
+    """
+    for piece in pieces:
+        if not isinstance(piece, ast.FormattedValue):
+            continue
+        source = getattr(piece, "fpeg_source", "")
+        if quote in source:
+            raise SyntaxError("f-string: expecting '}'")
+        if "\\" in source:
+            raise SyntaxError("f-string expression part cannot include a backslash")
+        if "#" in source:
+            raise SyntaxError("f-string expression part cannot include '#'")
+        if piece.format_spec is not None:
+            if depth:
+                raise SyntaxError("f-string: expressions nested too deeply")
+            _check_old_fstring(quote, piece.format_spec.values, depth + 1)
+
+
 def _interpolation(value: Any) -> Any:
     """Turn a replacement field of a t-string into an `Interpolation` with its source text."""
     if not isinstance(value, ast.FormattedValue):
@@ -346,16 +424,8 @@ class ToAstBase(fpeg.Transformer):
     """The methods that turn the tree of the Python grammar into Python's `ast`.
 
     They read the positions of the values they get, which a subclass gives them. They build
-    the `ast` of Python 3.15 and need it, so that an older Python raises `RuntimeError`.
+    the `ast` of the running Python and raise `SyntaxError` for syntax newer than it.
     """
-
-    def __init__(self, visit_tokens: bool = True) -> None:
-        """Make a transformer, or raise `RuntimeError` on a Python older than 3.15."""
-        if sys.version_info < _AST_PYTHON:
-            running = f"{sys.version_info.major}.{sys.version_info.minor}"
-            message = f"fpeg.python builds the ast of Python 3.15 and needs it, not {running}"
-            raise RuntimeError(message)
-        super().__init__(visit_tokens)
 
     # Statements
 
@@ -380,6 +450,7 @@ class ToAstBase(fpeg.Transformer):
         return ast.AugAssign(_with_context(target, _STORE), _AUGMENTED[str(op)](), value)
 
     def type_alias(self, name: Any, params: Any, value: Any) -> Any:
+        _needs((3, 12), "type statements")
         return ast.TypeAlias(_with_context(name, _STORE), params or [], value)
 
     def return_(self, value: Any) -> Any:
@@ -418,7 +489,7 @@ class ToAstBase(fpeg.Transformer):
         return ast.Expr(value)
 
     def import_name(self, lazy: Any, names: Any) -> Any:
-        return ast.Import(names, is_lazy=int(lazy is not None))
+        return ast.Import(names, **_lazy(lazy))
 
     def dotted_as_name(self, name: str, alias: Any) -> Any:
         return ast.alias(name, None if alias is None else _name_of(alias))
@@ -429,7 +500,7 @@ class ToAstBase(fpeg.Transformer):
     def import_from(self, lazy: Any, levels: Any, module: Any, names: Any) -> Any:
         level = sum(len(str(dots)) for dots in levels)
         listed = cast(list[Any], names) if isinstance(names, list) else [names]
-        return ast.ImportFrom(module, listed, level, is_lazy=int(lazy is not None))
+        return ast.ImportFrom(module, listed, level, **_lazy(lazy))
 
     def import_all(self) -> Any:
         return ast.alias("*")
@@ -456,12 +527,12 @@ class ToAstBase(fpeg.Transformer):
         # The field async names no parameter, so the node tells.
         kind = ast.AsyncFunctionDef if node.field("async") is not None else ast.FunctionDef
         arguments = parameters or _no_arguments()
-        return kind(_name_of(name), arguments, body, [], returns, None, params or [])
+        return kind(_name_of(name), arguments, body, [], returns, None, *_type_params(params))
 
     def class_def(self, name: Any, params: Any, bases: Any, body: Any) -> Any:
         none: tuple[list[Any], list[Any]] = ([], [])
         args, keywords = bases or none
-        return ast.ClassDef(_name_of(name), args, keywords, body, [], params or [])
+        return ast.ClassDef(_name_of(name), args, keywords, body, [], *_type_params(params))
 
     def if_(self, test: Any, body: Any, branches: Any, orelse: Any) -> Any:
         rest: list[Any] = orelse or []
@@ -497,10 +568,12 @@ class ToAstBase(fpeg.Transformer):
             _statement_end(handler)
         return kind(body, handlers, orelse or [], final or [])
 
-    def except_(self, types: Any, name: Any, body: Any) -> Any:
+    def except_(self, types: Any, name: Any, body: Any, *, node: Any) -> Any:
+        _check_except_types(node)
         return ast.ExceptHandler(types, None if name is None else _name_of(name), body)
 
-    def except_star(self, types: Any, name: Any, body: Any) -> Any:
+    def except_star(self, types: Any, name: Any, body: Any, *, node: Any) -> Any:
+        _check_except_types(node)
         return ast.ExceptHandler(types, None if name is None else _name_of(name), body)
 
     def match(self, subject: Any, cases: Any) -> Any:
@@ -531,6 +604,8 @@ class ToAstBase(fpeg.Transformer):
     def signed_number(self, sign: Any, number: Any) -> Any:
         if sign is None:
             return number
+        if str(sign) == "+":
+            _needs((3, 15), "a plus sign in a pattern")
         return ast.UnaryOp(_UNARY[str(sign)](), number)
 
     def class_pattern(self, children: Any) -> Any:
@@ -610,14 +685,19 @@ class ToAstBase(fpeg.Transformer):
     def type_params(self, items: Any) -> Any:
         return items
 
+    # Python 3.12 added type parameters, and 3.13 their defaults.
+
     def param_spec(self, name: Any, default: Any) -> Any:
-        return ast.ParamSpec(_name_of(name), default)
+        _needs((3, 12), "type parameters")
+        return ast.ParamSpec(_name_of(name), *_default(default))
 
     def type_var_tuple(self, name: Any, default: Any) -> Any:
-        return ast.TypeVarTuple(_name_of(name), default)
+        _needs((3, 12), "type parameters")
+        return ast.TypeVarTuple(_name_of(name), *_default(default))
 
     def type_var(self, name: Any, bound: Any, default: Any) -> Any:
-        return ast.TypeVar(_name_of(name), bound, default)
+        _needs((3, 12), "type parameters")
+        return ast.TypeVar(_name_of(name), bound, *_default(default))
 
     def arguments(self, items: Any) -> Any:
         keywords = [i for i in items if isinstance(i, ast.keyword)]
@@ -719,7 +799,8 @@ class ToAstBase(fpeg.Transformer):
 
     def NAME(self, token: fpeg.Token) -> Any:
         # Python reads identifiers in NFKC.
-        return ast.Name(unicodedata.normalize("NFKC", token), _LOAD)
+        # A plain str: up to Python 3.14, normalize gives back a normalized token itself.
+        return ast.Name(unicodedata.normalize("NFKC", str(token)), _LOAD)
 
     def NUMBER(self, token: fpeg.Token) -> Any:
         text = str(token)
@@ -739,12 +820,14 @@ class ToAstBase(fpeg.Transformer):
         return value
 
     def generator_expression(self, element: Any, clauses: Any) -> Any:
+        _check_unpacked(isinstance(element, ast.Starred))
         return ast.GeneratorExp(element, clauses)
 
     def list(self, items: Any) -> Any:
         return ast.List(items, _LOAD)
 
     def list_comprehension(self, element: Any, clauses: Any) -> Any:
+        _check_unpacked(isinstance(element, ast.Starred))
         return ast.ListComp(element, clauses)
 
     def dict(self, items: Any) -> Any:
@@ -760,10 +843,12 @@ class ToAstBase(fpeg.Transformer):
 
     def dict_comprehension(self, key: Any, value: Any, element: Any, clauses: Any) -> Any:
         if element is not None:
+            _check_unpacked(True)
             return ast.DictComp(element.value, None, clauses)
         return ast.DictComp(key, value, clauses)
 
     def set_comprehension(self, element: Any, clauses: Any) -> Any:
+        _check_unpacked(isinstance(element, ast.Starred))
         return ast.SetComp(element, clauses)
 
     def comprehension(self, clauses: Any) -> Any:
@@ -793,8 +878,13 @@ class ToAstBase(fpeg.Transformer):
         if all(isinstance(p, ast.Constant) for p in parts):
             kind = "u" if node.text[:1] in "uU" else None
             return ast.Constant("".join(p.value for p in parts), kind)
-        kind = ast.TemplateStr if isinstance(parts[0], ast.TemplateStr) else ast.JoinedStr
-        return kind(_joined([v for p in parts for v in (p.values if isinstance(p, kind) else [p])]))
+        # Python 3.14 added t-strings, an older one has no TemplateStr (and makes none).
+        template = getattr(ast, "TemplateStr", None)
+        kind = template if template and isinstance(parts[0], template) else ast.JoinedStr
+        out = kind(_joined([v for p in parts for v in (p.values if isinstance(p, kind) else [p])]))
+        if _RUNNING < (3, 12):
+            _old_fstring_positions(out, parts)
+        return out
 
     # The f-string or t-string decodes the texts in it, since it knows whether it is raw.
 
@@ -804,9 +894,13 @@ class ToAstBase(fpeg.Transformer):
     def F_SPEC_TEXT(self, token: fpeg.Token) -> Any:
         return ast.Constant(str(token))
 
-    def fstring(self, prefix: Any, parts: Any) -> Any:
+    def fstring(self, prefix: Any, parts: Any, *, node: Any) -> Any:
+        if _RUNNING < (3, 12):
+            text = node.text[len(str(prefix)) :]
+            _check_old_fstring(text[:3] if text[:3] in ('"""', "'''") else text[:1], parts)
         values = _finished(parts, "r" in str(prefix).lower(), True)
         if "t" in str(prefix).lower():
+            _needs((3, 14), "t-strings")
             return ast.TemplateStr([_interpolation(v) for v in values])
         for value in values:
             _take(value, "fpeg_source")
@@ -815,10 +909,26 @@ class ToAstBase(fpeg.Transformer):
     def replacement_field(
         self, value: Any, debug: Any, conversion: Any, format: Any, *, node: Any
     ) -> Any:
+        if _RUNNING < (3, 12) and conversion is not None:
+            # Python 3.11 ends a conversion at the colon or brace right after its letter.
+            item = node.field("conversion")
+            end = (
+                item.end_pos if isinstance(item, fpeg.Token) else item.meta.end_pos
+            ) - node.meta.start_pos
+            if node.text[end] not in ":}":
+                raise SyntaxError("f-string: expecting '}'")
         code = ord(conversion) if conversion is not None else -1
         if debug is not None and conversion is None and format is None:
             code = ord("r")
         formatted = ast.FormattedValue(value, code, format)
+        if (
+            _RUNNING < (3, 12)
+            and isinstance(value, ast.Tuple)
+            and not node.text[1:].lstrip().startswith("(")
+        ):
+            # Python 3.11 compiles the field as the expression in parentheses, the braces.
+            value.col_offset -= 1
+            value.end_col_offset += 1
         # An interpolation keeps the text of its expression, and "=" puts it before the field.
         formatted.fpeg_source = _field_source(node, ("debug", "conversion", "format"))
         if debug is not None:
@@ -845,8 +955,8 @@ def parse(
 ) -> Any:
     """Return the `ast` of a source as the Python grammar reads it, positions included.
 
-    The limits are those of `Grammar.parse`. It needs Python 3.15, whose `ast` it builds, and
-    raises `RuntimeError` on an older one before it parses.
+    The limits are those of `Grammar.parse`. Syntax newer than the running Python raises
+    `SyntaxError`, as its own parser does.
     """
     transformer = ToAst()
     tree = GRAMMAR.parse(source, max_steps=max_steps, max_depth=max_depth, max_memory=max_memory)

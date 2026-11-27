@@ -497,7 +497,7 @@ print(Numbers().transform(recovered))
 
 ## The Python grammar
 
-`fpeg.python` turns Python source into Python's own `ast`, with the Python grammar that comes with fpeg, and gives what `ast.parse` gives, positions included. The tests check it against CPython over the whole standard library. It builds the `ast` of Python 3.15 and needs that version.
+`fpeg.python` turns Python source into Python's own `ast`, with the Python grammar that comes with fpeg, and gives what `ast.parse` gives, positions included. The tests check it against CPython over the whole standard library. It builds the `ast` of the running Python, 3.11 or newer, and raises `SyntaxError` for syntax newer than it, as its own parser does.
 
 ```python
 import ast
