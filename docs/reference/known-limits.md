@@ -52,7 +52,7 @@ What fpeg does not do, or does at a cost, and why. Where another page says more 
 
 ## The Python grammar
 
-- The Python grammar, which comes with fpeg, accepts a few forms that CPython refuses with an error message of its own, such as an assignment to a call, `del *a` and `lazy from __future__ import x`, and indentation that mixes tabs and spaces where CPython finds it ambiguous. It nests as deep as the depth limit allows, where CPython takes at most 200 nested brackets and 149 nested f-strings.
+- The Python grammar, which comes with fpeg, accepts a few forms that CPython refuses with an error message of its own, such as `lazy from __future__ import x`, and indentation that mixes tabs and spaces where CPython finds it ambiguous. It nests as deep as the depth limit allows, where CPython takes at most 200 nested brackets and 149 nested f-strings.
 - A statement after a line that holds only spaces and a backslash takes its indentation from its own line, where CPython takes it from the backslash's line. So such a statement can stand in another block than CPython puts it in, or fail to parse, and a text that CPython refuses for its indentation there can parse.
 - A format spec that starts with a `\N{...}` escape and goes on, as in `f"{x:\N{DIGIT ONE}a}"`, gives a `JoinedStr` where CPython 3.15 gives a bare `Constant`.
 - A recovering parse with the Python grammar reports an error for most lines after a mistake in the quotes of a triple-quoted string, as `""` for `"""`: the strings that follow read as code and the code as strings. CPython stops at the first error.

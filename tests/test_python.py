@@ -264,6 +264,24 @@ def test_the_ast_keeps_no_marks_of_the_transformer() -> None:
     assert left == set()
 
 
+def test_an_expression_that_is_no_target_is_a_syntax_error() -> None:
+    sources = [
+        "1 = a",
+        "f() = a",
+        "(a := 1) = b",
+        "del *a",
+        "del 1",
+        "for 1 in a: pass",
+        "with a as f(): pass",
+        "[x for 1 in y]",
+    ]
+    for source in sources:
+        with pytest.raises(SyntaxError):
+            ast.parse(source)
+        with pytest.raises(SyntaxError):
+            python.parse(source)
+
+
 def test_the_default_depth_takes_the_deepest_nesting_cpython_takes() -> None:
     fstring = "1"
     for _ in range(149):

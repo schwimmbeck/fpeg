@@ -120,19 +120,44 @@ def _name_of(value: Any) -> str:
     return value.id if isinstance(value, ast.Name) else str(value)
 
 
+def _target_error(node: Any, message: str) -> SyntaxError:
+    """Return a `SyntaxError` at the start of a node."""
+    error = SyntaxError(message)
+    if getattr(node, "lineno", None) is not None:
+        error.lineno, error.offset = node.lineno, node.col_offset + 1
+    return error
+
+
+def _described(node: Any) -> str:
+    """Return what CPython's messages call an expression that is no target."""
+    if isinstance(node, ast.Constant):
+        return "literal"
+    if isinstance(node, ast.Call):
+        return "function call"
+    return "expression"
+
+
 def _with_context(expr: Any, context: Any) -> Any:
-    """Give a target and the targets inside it the context of a store or a deletion."""
+    """Give a target and the targets inside it the context of a store or a deletion.
+
+    An expression that is no target raises `SyntaxError`, as in CPython's parser.
+    """
     todo = [expr]
     while todo:
         node = todo.pop()
         if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
             node.ctx = context
         elif isinstance(node, ast.Starred):
+            if context is _DEL:
+                raise _target_error(node, "cannot delete starred")
             node.ctx = context
             todo.append(node.value)
         elif isinstance(node, (ast.Tuple, ast.List)):
             node.ctx = context
             todo.extend(node.elts)
+        else:
+            verb = "delete" if context is _DEL else "assign to"
+            raise _target_error(node, f"cannot {verb} {_described(node)}")
     return expr
 
 
