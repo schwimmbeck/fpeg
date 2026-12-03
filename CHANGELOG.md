@@ -5,8 +5,10 @@ What each release changes for the people who use fpeg. Until version 1.0, a mino
 ## Unreleased
 
 - **`fpeg.python` runs on Python 3.11 and newer**, where it needed 3.15: it builds the `ast` of the running Python and raises `SyntaxError` for syntax newer than it, as that Python's own parser does.
-- **`fpeg.python` refuses an expression that is no target** of an assignment, a deletion, a `for`, a `with` or a comprehension with `SyntaxError`, as CPython does, where it built an `ast` that `compile` rejects.
+- **`fpeg.python` refuses an expression that is no target** of an assignment, a deletion, a `for`, a `with` or a comprehension, and a tuple or list as the target of an augmented or annotated assignment, with `SyntaxError`, as CPython does, where it built an `ast` that `compile` rejects.
+- **`fpeg.python` refuses `lazy from __future__ import`, and on Python 3.14 and newer an unknown feature in the future imports that start a module**, with `SyntaxError`, as CPython does.
 - **The Python grammar fails at the second `=` of `x = = 1`**, as CPython does, and so for a keyword argument and the colon of a slice, where it failed at the first. In the tree the hidden token of such an `=` or `:` has the kind `_ASSIGN` or `_SLICE_COLON`, where it was the literal.
+- **A format spec of text alone with a `\N{...}` escape is a bare `Constant`** in the `ast` of `fpeg.python` where CPython makes it one, as in `f"{x:\N{DIGIT ONE}a}"`, where it was a `JoinedStr`.
 - **`a[*b]` has a tuple of one starred item as its slice** in the `ast` of `fpeg.python`, as in CPython, where it was the starred item alone.
 
 ## 0.1.0 (2026-11-16)

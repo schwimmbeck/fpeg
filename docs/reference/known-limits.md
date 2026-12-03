@@ -38,7 +38,7 @@ What fpeg does not do, or does at a cost, and why. Where another page says more 
 - A subclass of `Tree` gets `Tree` back from `copy()` and pickling, and a subclass of `Token` gets `Token` back from `update()`, since they cannot know the constructor of a subclass. Copying and pickling a subclass of `Token` call it with the arguments of `Token(...)`, which a subclass that changes them must still take.
 - A transparent rule whose alternative always leaves two items or more keeps its node, yet the fields that rules without nodes of their own pass on to it count for its parent too, where `field()` gives `None` for them and `transformer_template()` offers them.
 - A text too large for memory raises `MemoryError`. When the process runs out of memory as a whole, there is no such promise: memory that fpeg's native code cannot get ends the process, and a small string the Python package makes, such as an attribute of an error, can raise `PanicException`.
-- [`fpeg.python`](python-api.md) builds the `ast` of the running Python, 3.11 or newer. On Python 3.11 the texts of a format spec in an f-string that is implicitly concatenated over several lines can have other positions than CPython gives them.
+- [`fpeg.python`](python-api.md) builds the `ast` of the running Python, 3.11 or newer.
 - The wheel for Windows on ARM is built without the profile-guided optimization that the other wheels have, since the build tools cannot read the profiles that its trial run writes.
 
 ## Command line
@@ -52,7 +52,6 @@ What fpeg does not do, or does at a cost, and why. Where another page says more 
 
 ## The Python grammar
 
-- The Python grammar, which comes with fpeg, accepts a few forms that CPython refuses with an error message of its own, such as `lazy from __future__ import x`, and indentation that mixes tabs and spaces where CPython finds it ambiguous. It nests as deep as the depth limit allows, where CPython takes at most 200 nested brackets and 149 nested f-strings.
+- The Python grammar, which comes with fpeg, accepts indentation that mixes tabs and spaces where CPython finds it ambiguous. It nests as deep as the depth limit allows, where CPython takes at most 200 nested brackets and 149 nested f-strings.
 - A statement after a line that holds only spaces and a backslash takes its indentation from its own line, where CPython takes it from the backslash's line. So such a statement can stand in another block than CPython puts it in, or fail to parse, and a text that CPython refuses for its indentation there can parse.
-- A format spec that starts with a `\N{...}` escape and goes on, as in `f"{x:\N{DIGIT ONE}a}"`, gives a `JoinedStr` where CPython 3.15 gives a bare `Constant`.
 - A recovering parse with the Python grammar reports an error for most lines after a mistake in the quotes of a triple-quoted string, as `""` for `"""`: the strings that follow read as code and the code as strings. CPython stops at the first error.

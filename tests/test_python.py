@@ -44,6 +44,10 @@ await a
 f((yield)), f((yield a, b)), f((yield from a))
 1, 1.5, 1j, 0x1F, 0o17, 0b101, 1_000, 1e10, .5, 5.
 True, False, None, ...
+f"{a:02d}" f"{b:x{c}y}" f"{d:{e:>3}}"
+f"{ a, b }", f"{(c), d = }", f'''{
+e, f}'''
+f"{a:\\N{DIGIT ONE}b}", f"{a=:b\\N{DIGIT ONE}}", f"{a!r:\\N{DIGIT ONE}}", f"{a:\\\\N{b}}"
 \ufb01, \u212bngstr\u00f6m.\u2168
 (a)
 (
@@ -159,6 +163,8 @@ NEWER = [
     ((3, 12), 'f"""{a  # a comment\n}"""\n'),
     ((3, 12), 'f"{a!r }"\n'),
     ((3, 12), 'f"{a:{b:{c}}}"\n'),
+    ((3, 12), 'f"{a +\n b}"\n'),
+    ((3, 12), 'f"{*a}"\n'),
     ((3, 13), "type B[T = int] = list[T]\n"),
     ((3, 14), 't"{a}"\n'),
     ((3, 14), "try:\n    pass\nexcept H, I:\n    pass\n"),
@@ -284,12 +290,32 @@ def test_an_expression_that_is_no_target_is_a_syntax_error() -> None:
         "for 1 in a: pass",
         "with a as f(): pass",
         "[x for 1 in y]",
+        "(a, b) += 1",
+        "[a]: int = 1",
     ]
     for source in sources:
         with pytest.raises(SyntaxError):
             ast.parse(source)
         with pytest.raises(SyntaxError):
             python.parse(source)
+
+
+def test_the_future_imports_that_start_a_module_need_known_features_from_python_3_14() -> None:
+    for source in (
+        '"doc"\nfrom __future__ import annotations, braces\n',
+        "from __future__ import (x)\n",
+    ):
+        if sys.version_info < (3, 14):
+            compare(source)
+            continue
+        with pytest.raises(SyntaxError):
+            ast.parse(source)
+        with pytest.raises(SyntaxError):
+            python.parse(source)
+    compare("x = 1\nfrom __future__ import braces\n")
+    # A Python older than 3.15 refuses every lazy import.
+    with pytest.raises(SyntaxError):
+        python.parse("x = 1\nlazy from __future__ import annotations\n")
 
 
 def test_the_default_depth_takes_the_deepest_nesting_cpython_takes() -> None:

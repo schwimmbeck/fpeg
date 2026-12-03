@@ -10,7 +10,10 @@ Both build the `ast` of the running Python, 3.11 or newer, and raise `SyntaxErro
 newer than it, as its own parser does.
 """
 
+import __future__
+
 import ast as python_ast
+import re
 import sys
 import unicodedata
 from typing import Any, cast
@@ -59,7 +62,7 @@ def _check_except_types(node: Any) -> None:
 def _check_unpacked(unpacked: bool) -> None:
     """Refuse an unpacked element of a comprehension before Python 3.15."""
     if unpacked:
-        _needs((3, 15), "unpacking in comprehensions")
+        _needs((3, 15), "starred elements in comprehensions")
 
 
 def _type_params(params: Any) -> list[Any]:
@@ -89,6 +92,8 @@ _BINARY = {
 }
 _AUGMENTED = {op + "=": kind for op, kind in _BINARY.items()}
 _UNARY = {"+": ast.UAdd, "-": ast.USub, "~": ast.Invert}
+# What CPython's messages call an expression that is no target, where not "expression".
+_NO_TARGET = {ast.Constant: "literal", ast.Call: "function call"}
 _COMPARE = {
     "==": ast.Eq,
     "!=": ast.NotEq,
@@ -111,6 +116,8 @@ _SIMPLE_ESCAPES = {
     "t": "\t",
     "v": "\v",
 }
+# A \N escape in the source text of a string, whose backslash is not itself escaped.
+_NAMED_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\N\{[^}]*\}")
 # The hex digits that follow each letter of an escape by code.
 _HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
 
@@ -120,21 +127,12 @@ def _name_of(value: Any) -> str:
     return value.id if isinstance(value, ast.Name) else str(value)
 
 
-def _target_error(node: Any, message: str) -> SyntaxError:
+def _error_at(node: Any, message: str) -> SyntaxError:
     """Return a `SyntaxError` at the start of a node."""
     error = SyntaxError(message)
     if getattr(node, "lineno", None) is not None:
         error.lineno, error.offset = node.lineno, node.col_offset + 1
     return error
-
-
-def _described(node: Any) -> str:
-    """Return what CPython's messages call an expression that is no target."""
-    if isinstance(node, ast.Constant):
-        return "literal"
-    if isinstance(node, ast.Call):
-        return "function call"
-    return "expression"
 
 
 def _with_context(expr: Any, context: Any) -> Any:
@@ -149,7 +147,7 @@ def _with_context(expr: Any, context: Any) -> Any:
             node.ctx = context
         elif isinstance(node, ast.Starred):
             if context is _DEL:
-                raise _target_error(node, "cannot delete starred")
+                raise _error_at(node, "cannot delete starred")
             node.ctx = context
             todo.append(node.value)
         elif isinstance(node, (ast.Tuple, ast.List)):
@@ -157,7 +155,8 @@ def _with_context(expr: Any, context: Any) -> Any:
             todo.extend(node.elts)
         else:
             verb = "delete" if context is _DEL else "assign to"
-            raise _target_error(node, f"cannot {verb} {_described(node)}")
+            what = _NO_TARGET.get(type(node), "expression")
+            raise _error_at(node, f"cannot {verb} {what}")
     return expr
 
 
@@ -340,14 +339,31 @@ def _finished(pieces: list[Any], raw: bool, braces: bool) -> list[Any]:
             piece.value = _decode(_line_feeds(piece.value), raw, braces)
             out.append(piece)
             continue
-        if piece.format_spec is not None:
-            piece.format_spec.values = _finished(piece.format_spec.values, raw, False)
+        spec = piece.format_spec
+        if spec is not None:
+            source = "".join(v.value for v in spec.values if isinstance(v, ast.Constant))
+            texts = all(isinstance(v, ast.Constant) for v in spec.values)
+            spec.values = _finished(spec.values, raw, False)
+            # From Python 3.12 a format spec of text alone is a bare constant when it holds a \N
+            # escape, from 3.13 when more text follows the escape. Before 3.14 the constant
+            # starts after the colon.
+            ends = [m.end() for m in _NAMED_ESCAPE.finditer(source)]
+            last = len(source) if _RUNNING >= (3, 13) else len(source) + 1
+            if _RUNNING >= (3, 12) and texts and not raw and any(end < last for end in ends):
+                piece.format_spec = ast.copy_location(spec.values[0], spec)
+                if _RUNNING < (3, 14):
+                    piece.format_spec.col_offset += 1
         debug = _take(piece, "fpeg_debug")
         if not braces:
             # A field inside a format spec stays a field, in a t-string too.
             _take(piece, "fpeg_source")
         if debug is not None:
-            out.append(_text_at(debug, piece.lineno, piece.col_offset + 1))
+            text = _text_at(debug, piece.lineno, piece.col_offset + 1)
+            spec = piece.format_spec
+            if isinstance(spec, ast.Constant) and _RUNNING < (3, 14) and piece.conversion == -1:
+                # There the text runs up to the bare constant of the format spec.
+                text.end_lineno, text.end_col_offset = spec.lineno, spec.col_offset
+            out.append(text)
         out.append(piece)
     return _joined(out)
 
@@ -401,15 +417,27 @@ def _old_fstring_positions(joined: Any, parts: list[Any]) -> None:
     """Give the values of an f-string the positions Python 3.11 gives them.
 
     Before Python 3.12 a text or field of an f-string spans the whole string expression, and a
-    format spec the f-string it is in.
+    format spec the f-string it is in, as does a text that ends the spec.
     """
     whole = _spanning(ast.Constant(None), parts[0], parts[-1])
     for part in parts:
-        for value in part.values if isinstance(part, ast.JoinedStr) else [part]:
-            if isinstance(value, ast.FormattedValue) and value.format_spec is not None:
-                ast.copy_location(value.format_spec, part)
-                for inner in value.format_spec.values:
-                    ast.copy_location(inner, whole)
+        values = part.values if isinstance(part, ast.JoinedStr) else [part]
+        todo = [v for v in values if isinstance(v, ast.FormattedValue)]
+        while todo:
+            field = todo.pop()
+            # A tuple after a line break behind the brace starts at the f-string's line.
+            if _take(field.value, "fpeg_line_start"):
+                same = part.lineno == field.value.lineno
+                field.value.col_offset = part.col_offset if same else 0
+            if field.format_spec is None:
+                continue
+            ast.copy_location(field.format_spec, part)
+            specs = field.format_spec.values
+            for inner in specs:
+                ends = inner is specs[-1] and isinstance(inner, ast.Constant)
+                ast.copy_location(inner, part if ends else whole)
+                if isinstance(inner, ast.FormattedValue):
+                    todo.append(inner)
     for value in joined.values:
         ast.copy_location(value, whole)
 
@@ -417,22 +445,27 @@ def _old_fstring_positions(joined: Any, parts: list[Any]) -> None:
 def _check_old_fstring(quote: str, pieces: list[Any], depth: int = 0) -> None:
     """Raise `SyntaxError` for a field Python 3.11 rejects in an f-string.
 
-    Before Python 3.12 the string ends at its own quote, and the expression of a field holds
-    no backslash or comment and nests format specs two deep at most.
+    Before Python 3.12 the string ends at its own quote and a single-quoted one at a line break,
+    the expression of a field is not starred and holds no backslash or comment, and a format
+    spec holds fields whose own format spec holds none.
     """
     for piece in pieces:
         if not isinstance(piece, ast.FormattedValue):
             continue
+        if depth > 1:
+            raise SyntaxError("f-string: expressions nested too deeply")
+        if isinstance(piece.value, ast.Starred):
+            raise SyntaxError("f-string: cannot use starred expression here")
         source = getattr(piece, "fpeg_source", "")
         if quote in source:
             raise SyntaxError("f-string: expecting '}'")
+        if len(quote) == 1 and "\n" in source:
+            raise SyntaxError("unterminated string literal")
         if "\\" in source:
             raise SyntaxError("f-string expression part cannot include a backslash")
         if "#" in source:
             raise SyntaxError("f-string expression part cannot include '#'")
         if piece.format_spec is not None:
-            if depth:
-                raise SyntaxError("f-string: expressions nested too deeply")
             _check_old_fstring(quote, piece.format_spec.values, depth + 1)
 
 
@@ -455,7 +488,22 @@ class ToAstBase(fpeg.Transformer):
     # Statements
 
     def start(self, statements: Any) -> Any:
-        return ast.Module(body=_block(statements), type_ignores=[])
+        module = ast.Module(body=_block(statements), type_ignores=[])
+        if _RUNNING >= (3, 14):
+            # Python 3.14 checks the features of the future imports that start a module, after
+            # its docstring.
+            first = int(ast.get_docstring(module, clean=False) is not None)
+            for statement in module.body[first:]:
+                if not isinstance(statement, ast.ImportFrom) or statement.level:
+                    break
+                if statement.module != "__future__":
+                    break
+                for alias in statement.names:
+                    if alias.name == "braces":
+                        raise _error_at(alias, "not a chance")
+                    if alias.name not in __future__.all_feature_names:
+                        raise _error_at(alias, f"future feature {alias.name} is not defined")
+        return module
 
     def simple_statements(self, items: Any) -> Any:
         return _flat(items)
@@ -464,6 +512,9 @@ class ToAstBase(fpeg.Transformer):
         return _block(statements)
 
     def annotated_assign(self, target: Any, annotation: Any, value: Any, *, node: Any) -> Any:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            kind = "tuple" if isinstance(target, ast.Tuple) else "list"
+            raise _error_at(target, f"only single target (not {kind}) can be annotated")
         written = node.field("target")
         simple = int(isinstance(target, ast.Name) and not isinstance(written, fpeg.Tree))
         return ast.AnnAssign(_with_context(target, _STORE), annotation, value, simple)
@@ -472,6 +523,9 @@ class ToAstBase(fpeg.Transformer):
         return ast.Assign([_with_context(t, _STORE) for t in targets], value)
 
     def augmented_assign(self, target: Any, op: Any, value: Any) -> Any:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            kind = "tuple" if isinstance(target, ast.Tuple) else "list"
+            raise _error_at(target, f"'{kind}' is an illegal expression for augmented assignment")
         return ast.AugAssign(_with_context(target, _STORE), _AUGMENTED[str(op)](), value)
 
     def type_alias(self, name: Any, params: Any, value: Any) -> Any:
@@ -525,6 +579,8 @@ class ToAstBase(fpeg.Transformer):
     def import_from(self, lazy: Any, levels: Any, module: Any, names: Any) -> Any:
         level = sum(len(str(dots)) for dots in levels)
         listed = cast(list[Any], names) if isinstance(names, list) else [names]
+        if lazy is not None and module == "__future__" and not level:
+            raise SyntaxError("lazy from __future__ import is not allowed")
         return ast.ImportFrom(module, listed, level, **_lazy(lazy))
 
     def import_all(self) -> Any:
@@ -630,7 +686,7 @@ class ToAstBase(fpeg.Transformer):
         if sign is None:
             return number
         if str(sign) == "+":
-            _needs((3, 15), "a plus sign in a pattern")
+            _needs((3, 15), "plus signs in patterns")
         return ast.UnaryOp(_UNARY[str(sign)](), number)
 
     def class_pattern(self, children: Any) -> Any:
@@ -951,16 +1007,22 @@ class ToAstBase(fpeg.Transformer):
         if debug is not None and conversion is None and format is None:
             code = ord("r")
         formatted = ast.FormattedValue(value, code, format)
-        if (
-            _RUNNING < (3, 12)
-            and isinstance(value, ast.Tuple)
-            and not node.text[1:].lstrip().startswith("(")
-        ):
-            # Python 3.11 compiles the field as the expression in parentheses, the braces.
-            value.col_offset -= 1
-            value.end_col_offset += 1
         # An interpolation keeps the text of its expression, and "=" puts it before the field.
         formatted.fpeg_source = _field_source(node, ("debug", "conversion", "format"))
+        item = node.field("value")
+        if _RUNNING < (3, 12) and isinstance(item, fpeg.Tree) and item.data == "tuple_expression":
+            # Python 3.11 parses the text of the field in parentheses, which take the places of
+            # its brace and of the character that ends the expression.
+            leading = _line_feeds(node.text[1 : item.meta.start_pos - node.meta.start_pos])
+            lineno = value.lineno - leading.count("\n")
+            col_offset = value.col_offset - len(leading.encode()) - 1
+            end = _text_at(f"({formatted.fpeg_source})", lineno, col_offset)
+            value.lineno, value.end_lineno = lineno, end.end_lineno
+            value.end_col_offset = end.end_col_offset
+            if "\n" in leading:
+                value.fpeg_line_start = True
+            else:
+                value.col_offset = col_offset
         if debug is not None:
             formatted.fpeg_debug = _field_source(node, ("conversion", "format"))
         return formatted
